@@ -18,8 +18,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          curl --retry 3 -fsSL --max-time 600 -o starter.zip $
-            'https://huggingface.co/coreml-community/cormel-DreamShaper-v8_cn/resolve/f8b91839c9da0a88486e18cc6cb146bd4dd9126c/split_einsum/DreamShaper-v8_split-einsum_cn.zip'
+          curl --retry 3 -fsSL --max-time 600 -o starter.zip 'https://huggingface.co/coreml-community/cormel-DreamShaper-v8_cn/resolve/f8b91839c9da0a88486e18cc6cb146bd4dd9126c/split_einsum/DreamShaper-v8_split-einsum_cn.zip'
           stat -f '%z bytes downloaded' starter.zip
           echo '9fd52728c0e58dcc9ddaf2eb775411ddf450a99399784d3387a39413a5c0d18e  starter.zip' | shasum -a 256 -c -
           python3 - <<'PY'
