@@ -1,11 +1,42 @@
 import CoreML
 import XCTest
-@testable import StableDiffusion
+import StableDiffusion
 
 @available(macOS 13.1, *)
 final class StarterSmoke: XCTestCase {
-    func testGenerateAndEdit() throws {
-        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["STARTER_MODEL"])
+    func testGenerateAndEdit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let zip = StarterInstaller.partial(in: directory)
+        let paused = expectation(description: "First few megabytes written")
+        paused.assertForOverFulfill = false
+        let task = Task {
+            try await StarterTransfer.download(to: zip, allowMobile: false) { received in
+                if received > 4_000_000 { paused.fulfill() }
+            }
+        }
+        await fulfillment(of: [paused], timeout: 120)
+        task.cancel()
+        _ = await task.result
+        let prefix = StarterModel.fileSize(zip)
+        print("Saved partial bytes", prefix)
+        XCTAssertGreaterThan(prefix, 0)
+        XCTAssertLessThan(prefix, StarterModel.bytes)
+        try await StarterInstaller.run(in: directory, allowMobile: false) { stage, received in
+            if stage != "Downloading" || received == prefix || received == 0 {
+                print(stage, received)
+            }
+        }
+        let resources = directory.appendingPathComponent(StarterInstaller.folderName)
+        let path = resources.path
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resources.appendingPathComponent("ControlledUnet.mlmodelc").path))
+        print("Installed and verified", StarterModel.fileSize(zip))
+        try FileManager.default.removeItem(at: zip)
+        try runModel(path)
+    }
+
+    private func runModel(_ path: String) throws {
         let config = MLModelConfiguration()
         config.computeUnits = .cpuOnly
         let model = try StableDiffusionPipeline(

@@ -33,9 +33,13 @@ struct ModelsView: View {
                     .listRowInsets(EdgeInsets())
                 }
 
-                if !store.jobs.isEmpty {
+                if kind == .image && !store.isInstalled(StarterModel.plan) {
+                    Section { StarterCard() }
+                }
+                let otherJobs = store.jobs.filter { kind != .image || $0.id != StarterModel.plan.id }
+                if !otherJobs.isEmpty {
                     Section("Downloads") {
-                        ForEach(store.jobs) { job in
+                        ForEach(otherJobs) { job in
                             JobRow(job: job)
                         }
                     }

@@ -28,6 +28,14 @@ struct LocalAIPortalApp: App {
             .environmentObject(chatEngine)
             .environmentObject(imageEngine)
             .environmentObject(gallery)
+            .task { store.prepareStudio() }
+            .onChange(of: store.installed, initial: true) { _, models in
+                // An upgrade or a concurrent install must preserve the current choice.
+                let images = models.filter { $0.kind == .image }
+                if images.count == 1, images.first?.id == StarterModel.plan.id {
+                    settings.imageModelID = StarterModel.plan.id
+                }
+            }
         }
     }
 }
