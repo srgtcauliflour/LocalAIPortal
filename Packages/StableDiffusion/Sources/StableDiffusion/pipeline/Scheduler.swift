@@ -85,7 +85,7 @@ public extension Scheduler {
         noise: [MLShapedArray<Float32>],
         strength: Float
     ) -> [MLShapedArray<Float32>] {
-        let startStep = max(inferenceStepCount - Int(Float(inferenceStepCount) * strength), 0)
+        let startStep = editStartIndex(strength)
         let alphaProdt = alphasCumProd[timeSteps[startStep]]
         let betaProdt = 1 - alphaProdt
         let sqrtAlphaProdt = sqrt(alphaProdt)
@@ -106,9 +106,16 @@ public extension Scheduler {
 
 @available(iOS 16.2, macOS 13.1, *)
 public extension Scheduler {
+    // Very gentle edits can round to zero steps. Noise and denoising
+    // must both use the same, valid first timestep.
+    private func editStartIndex(_ strength: Float) -> Int {
+        let count = max(1, Int(Float(inferenceStepCount) * strength))
+        return min(timeSteps.count - 1, max(0, inferenceStepCount - count))
+    }
+
     func calculateTimesteps(strength: Float?) -> [Int] {
         guard let strength else { return timeSteps }
-        let startStep = max(inferenceStepCount - Int(Float(inferenceStepCount) * strength), 0)
+        let startStep = editStartIndex(strength)
         let actualTimesteps = Array(timeSteps[startStep...])
         return actualTimesteps
     }

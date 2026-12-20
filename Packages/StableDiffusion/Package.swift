@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "StableDiffusion", targets: ["StableDiffusion"])
     ],
     targets: [
-        .target(name: "StableDiffusion", path: "Sources/StableDiffusion")
+        .target(name: "StableDiffusion", path: "Sources/StableDiffusion"),
+        .testTarget(name: "StableDiffusionTests", dependencies: ["StableDiffusion"])
     ]
 )

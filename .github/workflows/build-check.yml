@@ -6,7 +6,7 @@ name: Build check
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - "App/**"
       - "Packages/**"
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-check
+  group: build-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -31,6 +31,9 @@ jobs:
 
       - name: Show Xcode version
         run: xcodebuild -version
+
+      - name: Test local diffusion schedules
+        run: swift test --package-path Packages/StableDiffusion
 
       - name: Install the Metal toolchain (needed by MLX)
         run: xcodebuild -downloadComponent MetalToolchain || true
