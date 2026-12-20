@@ -27,6 +27,11 @@ final class ChatEngine: ObservableObject {
     private var generation: Task<Void, Never>?
     private(set) var loadedModelID: String?
 
+    var isBusy: Bool {
+        if case .loading = state { return true }
+        return isGenerating
+    }
+
     func unload() {
         generation?.cancel()
         generation = nil

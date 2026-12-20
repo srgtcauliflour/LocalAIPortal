@@ -44,6 +44,7 @@ struct SettingsView: View {
                     }
                     Toggle("Low memory mode", isOn: $settings.lowMemoryImages)
                     Toggle("Use model's safety filter", isOn: $settings.useSafetyChecker)
+                        .disabled(imageEngine.isBusy)
                 } header: {
                     Text("Image models")
                 } footer: {
@@ -75,6 +76,7 @@ struct SettingsView: View {
                         chatEngine.unload()
                         imageEngine.unload()
                     }
+                    .disabled(imageEngine.isBusy || chatEngine.isBusy)
                 } header: {
                     Text("Storage and memory")
                 } footer: {

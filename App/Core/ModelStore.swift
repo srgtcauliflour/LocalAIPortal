@@ -21,6 +21,11 @@ struct InstalledModel: Codable, Identifiable, Hashable {
         repo.split(separator: "/").last.map(String.init) ?? repo
     }
 
+    var supportsEditing: Bool {
+        kind == .image && FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("VAEEncoder.mlmodelc").path)
+    }
+
     var directory: URL {
         let base = Storage.models.appendingPathComponent(folder, isDirectory: true)
         return resourcePath.isEmpty

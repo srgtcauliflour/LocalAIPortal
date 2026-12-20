@@ -1,5 +1,3 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import CoreML
 import Foundation
 import StableDiffusion
@@ -19,11 +17,14 @@ struct ImageRequest {
     var strength: Float
     /// White where the image may change. Requires `source`.
     var mask: UIImage?
+    var feather: Double
 }
 
 enum ImageEngineError: LocalizedError {
     case noModel
     case noEncoder
+    case editFailed
+    case busy
     case filtered
     case cancelled
 
@@ -33,6 +34,8 @@ enum ImageEngineError: LocalizedError {
         case .noEncoder:
             return
                 "This model has no image encoder (VAEEncoder), so it can only create images from text."
+        case .editFailed: return "Couldn’t apply the edit safely. Your original is unchanged."
+        case .busy: return "Wait for the current render to finish."
         case .filtered: return "The model's safety filter blocked this image."
         case .cancelled: return "Cancelled."
         }
@@ -57,15 +60,21 @@ final class ImageEngine: ObservableObject {
     private var pipeline: (any StableDiffusionPipelineProtocol)?
     private var loaded: InstalledModel?
     private var pixelSize = CGSize(width: 512, height: 512)
-    private var hasEncoder = false
+    private var activePass: UUID?
     private var loadedSignature = ""
     private let cancelFlag = Flag()
 
     var loadedModelID: String? { loaded?.id }
-    var canEdit: Bool { hasEncoder }
-    var outputSize: CGSize { pixelSize }
+    var isBusy: Bool { isGenerating }
+
+    @Published private(set) var stopping = false
 
     func unload() {
+        guard !isBusy else { return }
+        releasePipeline()
+    }
+
+    private func releasePipeline() {
         pipeline?.unloadResources()
         pipeline = nil
         loaded = nil
@@ -73,14 +82,14 @@ final class ImageEngine: ObservableObject {
         state = .idle
     }
 
-    func load(_ model: InstalledModel, settings: AppSettings) async {
+    private func load(_ model: InstalledModel, settings: AppSettings) async throws {
         let units = settings.computeChoice.units(for: model)
         let lowMemory = settings.lowMemoryImages || model.isXL
         let useSafety = settings.useSafetyChecker
         let signature = "\(model.id)|\(units.rawValue)|\(lowMemory)|\(useSafety)"
         guard signature != loadedSignature else { return }
 
-        unload()
+        releasePipeline()
         state = .loading(model.displayName)
         let directory = model.directory
         let isXL = model.isXL
@@ -108,28 +117,49 @@ final class ImageEngine: ObservableObject {
             }.value
             pipeline = result.0
             pixelSize = result.1
-            hasEncoder = FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent("VAEEncoder.mlmodelc").path)
             loaded = model
             loadedSignature = signature
             state = .ready(model.displayName)
         } catch {
             state = .failed(
                 "Could not load \(model.displayName): \(error.localizedDescription)")
+            throw error
         }
     }
 
     func cancel() {
+        stopping = true
         cancelFlag.set(true)
     }
 
-    func generate(_ request: ImageRequest, settings: AppSettings) async throws -> UIImage {
-        guard let pipeline, let loaded else { throw ImageEngineError.noModel }
-        if request.source != nil, !hasEncoder { throw ImageEngineError.noEncoder }
+    // Keep the model and prepared input alive for the batch, with only one
+    // diffusion pass in flight. Cancellation applies to loading as well.
+    func render(_ request: ImageRequest, count: Int, model: InstalledModel,
+                settings: AppSettings, onImage: (UIImage, UInt32) -> Void) async throws {
+        guard !isBusy else { throw ImageEngineError.busy }
+        guard request.source == nil || model.supportsEditing else { throw ImageEngineError.noEncoder }
+        cancelFlag.set(false)
+        isGenerating = true
+        progress = 0
+        progressText = "Preparing…"
+        let wasDisabled = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            activePass = nil
+            isGenerating = false
+            stopping = false
+            UIApplication.shared.isIdleTimerDisabled = wasDisabled
+        }
 
+        let useSafety = settings.useSafetyChecker
+        try await load(model, settings: settings)
+        guard !cancelFlag.get() else { throw ImageEngineError.cancelled }
+        guard let pipeline else { throw ImageEngineError.noModel }
         let size = pixelSize
-        let source = request.source.map { ImageTools.fill($0, size: size) }
-        let mask = request.mask.map { ImageTools.fill($0, size: size) }
+        let input = try await Task.detached(priority: .userInitiated) {
+            try request.source.map { try EditInput(source: $0, mask: request.mask,
+                                                  feather: request.feather, size: size) }
+        }.value
 
         var configuration = PipelineConfiguration(prompt: request.prompt)
         configuration.negativePrompt = request.negativePrompt
@@ -138,52 +168,48 @@ final class ImageEngine: ObservableObject {
         configuration.seed = request.seed
         configuration.imageCount = 1
         configuration.schedulerType = .dpmSolverMultistepScheduler
-        configuration.disableSafety = !settings.useSafetyChecker
-        if let cgSource = source?.cgImage {
+        configuration.disableSafety = !useSafety
+        if let cgSource = input?.canvas {
             configuration.startingImage = cgSource
             configuration.strength = min(0.99, max(0.05, request.strength))
         }
-        if loaded.isXL {
+        if model.isXL {
             configuration.encoderScaleFactor = 0.13025
             configuration.decoderScaleFactor = 0.13025
             configuration.originalSize = Float32(size.width)
             configuration.targetSize = Float32(size.width)
         }
 
-        cancelFlag.set(false)
-        isGenerating = true
-        progress = 0
-        progressText = "Preparing…"
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer {
-            isGenerating = false
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
-
         let flag = cancelFlag
-        let finalConfiguration = configuration
-        let images = try await Task.detached(priority: .userInitiated) {
-            [weak self] () throws -> [CGImage?] in
-            try pipeline.generateImages(configuration: finalConfiguration) { step in
-                let done = step.step + 1
-                let total = max(1, step.stepCount)
-                Task { @MainActor [weak self] in
-                    self?.progress = Double(done) / Double(total)
-                    self?.progressText = "Step \(done) of \(total)"
+        for index in 0..<count {
+            guard !flag.get() else { throw ImageEngineError.cancelled }
+            let pass = UUID()
+            activePass = pass
+            configuration.seed = request.seed &+ UInt32(index)
+            let config = configuration
+            let label = "Image \(index + 1) of \(count)"
+            progressText = label
+            progress = Double(index) / Double(count)
+            let image = try await Task.detached(priority: .userInitiated) {
+                [weak self] () throws -> UIImage in
+                let images = try pipeline.generateImages(configuration: config) { step in
+                    let done = step.step + 1
+                    let total = max(1, step.stepCount)
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activePass == pass else { return }
+                        self.progress = (Double(index) + Double(done) / Double(total)) / Double(count)
+                        self.progressText = "\(label) · Step \(done) of \(total)"
+                    }
+                    return !flag.get()
                 }
-                return !flag.get()
-            }
-        }.value
-
-        if flag.get() { throw ImageEngineError.cancelled }
-        guard let first = images.first, let cgImage = first else {
-            throw ImageEngineError.filtered
+                guard !flag.get() else { throw ImageEngineError.cancelled }
+                guard let first = images.first, let cg = first else { throw ImageEngineError.filtered }
+                if let input { return try input.finish(cg) }
+                return UIImage(cgImage: cg)
+            }.value
+            guard !flag.get() else { throw ImageEngineError.cancelled }
+            onImage(image, config.seed)
         }
-        var result = UIImage(cgImage: cgImage)
-        if let source, let mask {
-            result = ImageTools.blend(result, over: source, mask: mask) ?? result
-        }
-        return result
     }
 }
 
@@ -202,44 +228,5 @@ final class Flag: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
-    }
-}
-
-enum ImageTools {
-    /// Scales and centre-crops an image to exactly `size` pixels.
-    static func fill(_ image: UIImage, size: CGSize) -> UIImage {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        return renderer.image { _ in
-            let scale = max(size.width / image.size.width, size.height / image.size.height)
-            let scaled = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let origin = CGPoint(
-                x: (size.width - scaled.width) / 2, y: (size.height - scaled.height) / 2)
-            image.draw(in: CGRect(origin: origin, size: scaled))
-        }
-    }
-
-    /// Keeps `top` where the mask is white and `bottom` where it is black,
-    /// with a soft edge between them.
-    static func blend(_ top: UIImage, over bottom: UIImage, mask: UIImage) -> UIImage? {
-        guard let topCG = top.cgImage, let bottomCG = bottom.cgImage, let maskCG = mask.cgImage
-        else { return nil }
-        let extent = CGRect(x: 0, y: 0, width: topCG.width, height: topCG.height)
-
-        let blur = CIFilter.gaussianBlur()
-        blur.inputImage = CIImage(cgImage: maskCG).clampedToExtent()
-        blur.radius = Float(topCG.width) / 48
-        guard let softMask = blur.outputImage?.cropped(to: extent) else { return nil }
-
-        let filter = CIFilter.blendWithMask()
-        filter.inputImage = CIImage(cgImage: topCG)
-        filter.backgroundImage = CIImage(cgImage: bottomCG)
-        filter.maskImage = softMask
-        guard let output = filter.outputImage,
-            let cgImage = CIContext().createCGImage(output, from: extent)
-        else { return nil }
-        return UIImage(cgImage: cgImage)
     }
 }

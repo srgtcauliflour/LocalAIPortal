@@ -12,15 +12,16 @@ struct LocalAIPortalApp: App {
     var body: some Scene {
         WindowGroup {
             TabView {
+                CreateView()
+                    .tabItem { Label("Studio", systemImage: "photo.artframe") }
                 ChatView()
                     .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
-                CreateView()
-                    .tabItem { Label("Create", systemImage: "photo.artframe") }
                 ModelsView()
                     .tabItem { Label("Models", systemImage: "square.and.arrow.down") }
                 SettingsView()
                     .tabItem { Label("Settings", systemImage: "gearshape") }
             }
+            .studioShield()
             .environmentObject(settings)
             .environmentObject(store)
             .environmentObject(chats)
@@ -29,4 +30,24 @@ struct LocalAIPortalApp: App {
             .environmentObject(gallery)
         }
     }
+}
+
+private struct StudioShield: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if phase != .active {
+                ZStack {
+                    Color(uiColor: .systemBackground).ignoresSafeArea()
+                    Label("LocalAIPortal", systemImage: "lock.fill").font(.headline)
+                }
+                .transition(.identity)
+            }
+        }
+    }
+}
+
+extension View {
+    func studioShield() -> some View { modifier(StudioShield()) }
 }
