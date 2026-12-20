@@ -74,7 +74,43 @@ enum StudioChecks {
         precondition(plans.first { $0.variant == "alt.zip" }!.editingSupport.contains("unpacking"))
     }
 
+    static func testStarter() throws {
+        for state: StarterModel.State in [.fresh, .pending, .paused, .finished] {
+            precondition(!state.shouldStart(hasImage: true))
+            precondition(state.shouldStart(hasImage: false) == (state == .fresh || state == .pending))
+        }
+        let plan = StarterModel.plan
+        precondition(plan.isPhoneFriendly && plan.kind == .image && plan.bytes == 3_578_375_753)
+        let fresh = StarterModel.request(offset: 0, allowMobile: false)
+        precondition(fresh.url?.host == "huggingface.co")
+        precondition(fresh.url!.path.contains(StarterModel.revision))
+        precondition(fresh.value(forHTTPHeaderField: "Authorization") == nil)
+        precondition(!fresh.allowsCellularAccess && !fresh.allowsExpensiveNetworkAccess)
+        precondition(!fresh.allowsConstrainedNetworkAccess)
+        precondition(fresh.value(forHTTPHeaderField: "Range") == nil)
+        let resume = StarterModel.request(offset: 1024, allowMobile: true)
+        precondition(resume.allowsCellularAccess && resume.allowsExpensiveNetworkAccess)
+        precondition(resume.value(forHTTPHeaderField: "Range") == "bytes=1024-")
+        let range = "bytes 1024-\(plan.bytes - 1)/\(plan.bytes)"
+        let start = try StarterModel.startOffset(status: 206, range: range, requested: 1024)
+        let reset = try StarterModel.startOffset(status: 200, range: nil, requested: 1024)
+        precondition(start == 1024 && reset == 0)
+        for code in [206, 401, 404, 416] {
+            do {
+                _ = try StarterModel.startOffset(status: code, range: range, requested: 128)
+                preconditionFailure("Invalid model response accepted")
+            } catch is HFError {}
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("abc".utf8).write(to: file)
+        let checksum = try StarterModel.checksum(file)
+        precondition(checksum == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        print("Passed starter lifecycle, network, resume and digest checks")
+    }
+
     static func main() throws {
+        try testStarter()
         try testPlans()
         for size in [CGSize(width: 128, height: 128), CGSize(width: 192, height: 128)] {
             for (w, h) in [(80, 160), (160, 80), (128, 132), (100, 100)] {

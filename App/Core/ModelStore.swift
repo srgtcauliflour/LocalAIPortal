@@ -18,7 +18,8 @@ struct InstalledModel: Codable, Identifiable, Hashable {
     var phoneFriendly: Bool
 
     var displayName: String {
-        repo.split(separator: "/").last.map(String.init) ?? repo
+        if id == StarterModel.plan.id { return StarterModel.name }
+        return repo.split(separator: "/").last.map(String.init) ?? repo
     }
 
     var supportsEditing: Bool {
@@ -94,7 +95,17 @@ final class ModelStore: ObservableObject {
     private let downloader = FileDownloader()
     private var tasks: [String: Task<Void, Never>] = [:]
 
+    private var checkedStarter = false
+    private var starterRun: UUID?
+    private var starterAwake = false
+    @Published private(set) var partialBytes: Int64 = 0
+    private var starterState: StarterModel.State {
+        get { StarterModel.State(rawValue: UserDefaults.standard.string(forKey: StarterModel.stateKey) ?? "") ?? .fresh }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: StarterModel.stateKey) }
+    }
+
     init() {
+        partialBytes = StarterModel.fileSize(StarterInstaller.partial(in: Storage.models))
         if let data = try? Data(contentsOf: Storage.installed),
             let saved = try? JSONDecoder().decode([InstalledModel].self, from: data)
         {
@@ -120,6 +131,7 @@ final class ModelStore: ObservableObject {
     }
 
     func delete(_ model: InstalledModel) {
+        if model.id == StarterModel.plan.id { starterState = .finished }
         let folder = Storage.models.appendingPathComponent(model.folder, isDirectory: true)
         try? FileManager.default.removeItem(at: folder)
         installed.removeAll { $0.id == model.id }
@@ -127,6 +139,10 @@ final class ModelStore: ObservableObject {
     }
 
     func cancel(_ jobID: String) {
+        if jobID == StarterModel.plan.id {
+            starterState = .paused
+            update(jobID) { $0.stage = "Pausing…" }
+        }
         tasks[jobID]?.cancel()
     }
 
@@ -145,9 +161,95 @@ final class ModelStore: ObservableObject {
         change(&jobs[index])
     }
 
+    // MARK: - First launch
+
+    func prepareStudio() {
+        guard !checkedStarter else { return }
+        checkedStarter = true
+        let hasImage = !models(.image).isEmpty
+        if hasImage {
+            starterState = .finished
+            return
+        }
+        if starterState.shouldStart(hasImage: hasImage) { installStarter() }
+    }
+
+    func discardPartial() {
+        guard tasks[StarterModel.plan.id] == nil else { return }
+        starterState = .paused
+        let partial = StarterInstaller.partial(in: Storage.models)
+        try? FileManager.default.removeItem(at: partial)
+        partialBytes = StarterModel.fileSize(partial)
+        dismiss(StarterModel.plan.id)
+    }
+
+    func installStarter(allowMobile: Bool = false) {
+        let plan = StarterModel.plan
+        let id = plan.id
+        guard tasks[id] == nil, !isInstalled(plan) else { return }
+        let run = UUID()
+        starterRun = run
+        starterState = .pending
+        dismiss(id)
+        jobs.append(DownloadJob(id: id, title: StarterModel.name, total: plan.bytes,
+                                received: partialBytes, stage: "Preparing download"))
+        tasks[id] = Task { [weak self] in
+            guard let self else { return }
+            let directory = Storage.models
+            let partial = StarterInstaller.partial(in: directory)
+            defer {
+                if self.starterAwake {
+                    ScreenActivity.end()
+                    self.starterAwake = false
+                }
+                self.starterRun = nil
+                self.tasks[id] = nil
+                self.partialBytes = StarterModel.fileSize(partial)
+            }
+            do {
+                try await StarterInstaller.run(in: directory, allowMobile: allowMobile) { [weak self] stage, bytes in
+                    Task { @MainActor in
+                        guard let self, self.starterRun == run else { return }
+                        if !self.starterAwake && (stage == "Downloading" || bytes == StarterModel.bytes) {
+                            ScreenActivity.begin()
+                            self.starterAwake = true
+                        }
+                        self.update(id) { job in
+                            guard job.stage != "Pausing…" else { return }
+                            job.stage = stage
+                            job.received = bytes
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                let folder = StarterInstaller.folderName
+                let model = InstalledModel(id: id, repo: plan.repo, kind: .image, variant: plan.variant,
+                    folder: folder, resourcePath: "", bytes: Storage.size(of: directory.appendingPathComponent(folder)),
+                    isXL: false, phoneFriendly: true)
+                let updated = self.installed + [model]
+                try JSONEncoder().encode(updated).write(to: Storage.installed, options: .atomic)
+                self.installed = updated
+                self.starterState = .finished
+                try? FileManager.default.removeItem(at: partial)
+                self.dismiss(id)
+            } catch {
+                self.starterState = .paused
+                if Task.isCancelled || error is CancellationError {
+                    self.dismiss(id)
+                } else {
+                    self.update(id) { $0.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
     // MARK: - Installing
 
     func install(_ plan: InstallPlan) {
+        if plan.id == StarterModel.plan.id {
+            installStarter()
+            return
+        }
         guard tasks[plan.id] == nil, !isInstalled(plan) else { return }
         jobs.removeAll { $0.id == plan.id }
         jobs.append(

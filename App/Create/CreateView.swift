@@ -67,8 +67,11 @@ struct CreateView: View {
         NavigationStack {
             Group {
                 if models.isEmpty && variants.isEmpty {
-                    ContentUnavailableView("Install an image model", systemImage: "photo.artframe",
-                        description: Text("Open Models and choose a Core ML model from Hugging Face. Look for Create and edit to work with existing images."))
+                    ScrollView {
+                        StarterCard().padding().padding(.top, 24)
+                        Text("You can also choose a different model in Models.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else {
                     studio
                 }
