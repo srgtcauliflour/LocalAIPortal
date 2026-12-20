@@ -13,7 +13,7 @@ struct BrushStroke {
         if let first = scaled.first {
             path.addEllipse(in: CGRect(x: first.x - radius, y: first.y - radius,
                                        width: radius * 2, height: radius * 2))
-            if scaled.count > 1 {
+            if scaled.contains(where: { $0 != first }) {
                 let line = CGMutablePath()
                 line.addLines(between: scaled)
                 // The round cap includes the initial dot.

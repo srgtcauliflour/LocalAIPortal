@@ -57,8 +57,8 @@ struct ModelsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        .deleteDisabled(imageEngine.isBusy || chatEngine.isBusy)
                     }
-                    .deleteDisabled(imageEngine.isBusy || chatEngine.isBusy)
                     .onDelete { offsets in
                         guard !imageEngine.isBusy, !chatEngine.isBusy else { return }
                         let targets = offsets.map { installed[$0] }

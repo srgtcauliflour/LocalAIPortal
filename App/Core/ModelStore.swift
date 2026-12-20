@@ -155,9 +155,9 @@ final class ModelStore: ObservableObject {
                 id: plan.id,
                 title: plan.repo.split(separator: "/").last.map(String.init) ?? plan.repo,
                 total: plan.bytes))
-        UIApplication.shared.isIdleTimerDisabled = true
-
         tasks[plan.id] = Task { [weak self] in
+            ScreenActivity.begin()
+            defer { ScreenActivity.end() }
             guard let self else { return }
             do {
                 let model = try await self.run(plan)
@@ -173,7 +173,6 @@ final class ModelStore: ObservableObject {
                 self.update(plan.id) { $0.error = error.localizedDescription }
             }
             self.tasks[plan.id] = nil
-            if self.tasks.isEmpty { UIApplication.shared.isIdleTimerDisabled = false }
         }
     }
 
@@ -293,5 +292,21 @@ final class Throttle {
         guard now.timeIntervalSince(last) > 0.25 else { return false }
         last = now
         return true
+    }
+}
+
+/// Concurrent downloads and rendering share the same iOS idle timer.
+@MainActor
+enum ScreenActivity {
+    private static var jobs = 0
+
+    static func begin() {
+        jobs += 1
+        if jobs == 1 { UIApplication.shared.isIdleTimerDisabled = true }
+    }
+
+    static func end() {
+        jobs -= 1
+        if jobs == 0 { UIApplication.shared.isIdleTimerDisabled = false }
     }
 }

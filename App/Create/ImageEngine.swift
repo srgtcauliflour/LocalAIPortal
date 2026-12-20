@@ -142,19 +142,24 @@ final class ImageEngine: ObservableObject {
         isGenerating = true
         progress = 0
         progressText = "Preparing…"
-        let wasDisabled = UIApplication.shared.isIdleTimerDisabled
-        UIApplication.shared.isIdleTimerDisabled = true
+        ScreenActivity.begin()
         defer {
             activePass = nil
             isGenerating = false
             stopping = false
-            UIApplication.shared.isIdleTimerDisabled = wasDisabled
+            ScreenActivity.end()
         }
 
         let useSafety = settings.useSafetyChecker
+        let reduced = settings.lowMemoryImages || model.isXL
         try await load(model, settings: settings)
-        guard !cancelFlag.get() else { throw ImageEngineError.cancelled }
         guard let pipeline else { throw ImageEngineError.noModel }
+        // An early exit skips the library's normal post-step cleanup.
+        var completed = false
+        defer {
+            if reduced && !completed { pipeline.unloadResources() }
+        }
+        guard !cancelFlag.get() else { throw ImageEngineError.cancelled }
         let size = pixelSize
         let input = try await Task.detached(priority: .userInitiated) {
             try request.source.map { try EditInput(source: $0, mask: request.mask,
@@ -210,6 +215,7 @@ final class ImageEngine: ObservableObject {
             guard !flag.get() else { throw ImageEngineError.cancelled }
             onImage(image, config.seed)
         }
+        completed = true
     }
 }
 

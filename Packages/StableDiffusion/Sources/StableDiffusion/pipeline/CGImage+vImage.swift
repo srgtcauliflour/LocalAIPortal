@@ -80,8 +80,10 @@ extension CGImage {
             }
 
             var sourceImageBuffer = try vImage_Buffer(cgImage: self)
+            defer { sourceImageBuffer.free() }
             
             var mediumDestination = try vImage_Buffer(width: Int(width), height: Int(height), bitsPerPixel: mediumFormat.bitsPerPixel)
+            defer { mediumDestination.free() }
             
             let converter = vImageConverter_CreateWithCGImageFormat(
                 &sourceFormat,
@@ -94,40 +96,50 @@ extension CGImage {
                 throw ShapedArrayError.vImageConverterNotInitialized
             }
             
-            vImageConvert_AnyToAny(converter, &sourceImageBuffer, &mediumDestination, nil, vImage_Flags(kvImagePrintDiagnosticsToConsole))
+            guard vImageConvert_AnyToAny(converter, &sourceImageBuffer, &mediumDestination, nil, 0) == kvImageNoError else {
+                throw ShapedArrayError.incorrectFormatsConvertingToShapedArray
+            }
             
             var destinationA = try vImage_Buffer(width: Int(width), height: Int(height), bitsPerPixel: 8 * UInt32(MemoryLayout<Float>.size))
+            defer { destinationA.free() }
             var destinationR = try vImage_Buffer(width: Int(width), height: Int(height), bitsPerPixel: 8 * UInt32(MemoryLayout<Float>.size))
+            defer { destinationR.free() }
             var destinationG = try vImage_Buffer(width: Int(width), height: Int(height), bitsPerPixel: 8 * UInt32(MemoryLayout<Float>.size))
+            defer { destinationG.free() }
             var destinationB = try vImage_Buffer(width: Int(width), height: Int(height), bitsPerPixel: 8 * UInt32(MemoryLayout<Float>.size))
+            defer { destinationB.free() }
 
             var minFloat: [Float] = Array(repeating: minValue, count: 4)
             var maxFloat: [Float] = Array(repeating: maxValue, count: 4)
             
-            vImageConvert_ARGB8888toPlanarF(&mediumDestination, &destinationA, &destinationR, &destinationG, &destinationB, &maxFloat, &minFloat, .zero)
-           
-            let destAPtr = destinationA.data.assumingMemoryBound(to: Float.self)
-            let destRPtr = destinationR.data.assumingMemoryBound(to: Float.self)
-            let destGPtr = destinationG.data.assumingMemoryBound(to: Float.self)
-            let destBPtr = destinationB.data.assumingMemoryBound(to: Float.self)
+            guard vImageConvert_ARGB8888toPlanarF(
+                &mediumDestination, &destinationA, &destinationR, &destinationG,
+                &destinationB, &maxFloat, &minFloat, .zero
+            ) == kvImageNoError else {
+                throw ShapedArrayError.incorrectFormatsConvertingToShapedArray
+            }
 
-            for i in 0..<Int(width) * Int(height) {
-                if destAPtr.advanced(by: i).pointee == 0 {
-                    destRPtr.advanced(by: i).pointee = -1
-                    destGPtr.advanced(by: i).pointee = -1
-                    destBPtr.advanced(by: i).pointee = -1
+            // Copy straight into the tensor. vImage may pad each row; that
+            // padding is never part of the model input.
+            let channels = [destinationR, destinationG, destinationB]
+            let columns = Int(width)
+            let rows = Int(height)
+            return MLShapedArray<Float32>(unsafeUninitializedShape: [1, 3, rows, columns]) { output, strides in
+                for row in 0..<rows {
+                    let alpha = destinationA.data.advanced(by: row * destinationA.rowBytes)
+                        .assumingMemoryBound(to: Float.self)
+                    for (channel, plane) in channels.enumerated() {
+                        let values = plane.data.advanced(by: row * plane.rowBytes)
+                            .assumingMemoryBound(to: Float.self)
+                        let start = channel * strides[1] + row * strides[2]
+                        let target = output.baseAddress!.advanced(by: start)
+                        target.initialize(from: values, count: columns)
+                        for column in 0..<columns where alpha[column] == 0 {
+                            target[column] = -1
+                        }
+                    }
                 }
             }
-            
-            let redData = destinationR.unpaddedData()
-            let greenData = destinationG.unpaddedData()
-            let blueData = destinationB.unpaddedData()
-
-            let imageData = redData + greenData + blueData
-
-            let shapedArray = MLShapedArray<Float32>(data: imageData, shape: [1, 3, self.height, self.width])
-
-            return shapedArray
     }
 
     private func normalizePixelValues(pixel: UInt8) -> Float {
@@ -177,21 +189,5 @@ extension CGImage {
             let shapedArray = MLShapedArray<Float32>(concatenating: [redShapedArray, greenShapedArray, blueShapedArray], alongAxis: 1)
 
             return shapedArray
-    }
-}
-
-extension vImage_Buffer {
-    func unpaddedData() -> Data {
-        let bytesPerPixel = self.rowBytes / Int(self.width)
-        let bytesPerRow = Int(self.width) * bytesPerPixel
-
-        var contiguousPixelData = Data(capacity: bytesPerRow * Int(self.height))
-        for row in 0..<Int(self.height) {
-            let rowStart = self.data!.advanced(by: row * self.rowBytes)
-            let rowData = Data(bytes: rowStart, count: bytesPerRow)
-            contiguousPixelData.append(rowData)
-        }
-
-        return contiguousPixelData
     }
 }

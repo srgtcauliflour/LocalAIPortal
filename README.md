@@ -28,7 +28,7 @@ LocalAIPortal runs Stable Diffusion and MLX chat on iPhone. Studio opens first. 
 
 GitHub Actions runs **Build check** on app changes on main and feature branches. Feature builds attach an unsigned Debug IPA for 14 days. Extract the artifact ZIP, then sign the IPA before installing. The separate **Build IPA for sideloading** workflow publishes a Release IPA when manually run.
 
-On a Mac, run `swift test --package-path Packages/StableDiffusion` for the scheduler and `bash Tests/run-studio-checks.sh` for Core Image and model selection checks. These tests use synthetic data and require no model download.
+On a Mac, run `swift test --package-path Packages/StableDiffusion` for the scheduler and pixel conversions, and `bash Tests/run-studio-checks.sh` for Core Image and model selection checks. These tests use synthetic data and require no model download.
 
 ### Device checks
 

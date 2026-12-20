@@ -21,6 +21,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  diffusion:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test edit schedules and pixel conversions
+        run: swift test --package-path Packages/StableDiffusion
+
   compile:
     runs-on: xcode-27
     timeout-minutes: 90
@@ -31,9 +39,6 @@ jobs:
 
       - name: Show Xcode version
         run: xcodebuild -version
-
-      - name: Test local diffusion schedules
-        run: swift test --package-path Packages/StableDiffusion
 
       - name: Install the Metal toolchain (needed by MLX)
         run: xcodebuild -downloadComponent MetalToolchain || true

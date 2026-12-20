@@ -66,7 +66,7 @@ struct CreateView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if models.isEmpty {
+                if models.isEmpty && variants.isEmpty {
                     ContentUnavailableView("Install an image model", systemImage: "photo.artframe",
                         description: Text("Open Models and choose a Core ML model from Hugging Face. Look for Create and edit to work with existing images."))
                 } else {
@@ -203,7 +203,7 @@ struct CreateView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(busy || chat.isBusy || missingEncoder ||
+                .disabled(busy || chat.isBusy || models.isEmpty || missingEncoder ||
                           prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if chat.isBusy { Text("Finish the chat reply first.").font(.caption) }
             }
@@ -251,6 +251,10 @@ struct CreateView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(busy || comparing)
+                if let saved = variant.saved, gallery.items.contains(saved) {
+                    Label("Saved to gallery", systemImage: "checkmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } header: {
                 Text(comparing ? "Original" : "Preview \(current + 1) of \(variants.count)")
             }
