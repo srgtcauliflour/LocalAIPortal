@@ -6,7 +6,7 @@ name: Build check
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - "App/**"
       - "Packages/**"
@@ -17,10 +17,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-check
+  group: build-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  diffusion:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test edit schedules and pixel conversions
+        run: swift test --package-path Packages/StableDiffusion
+
   compile:
     runs-on: xcode-27
     timeout-minutes: 90
@@ -53,6 +61,25 @@ jobs:
             -skipMacroValidation -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee xcodebuild.log | grep -E "error:|warning: unre|BUILD|Compiling|Resolved|Fetching" | cut -c1-300
+
+      - name: Package unsigned device build
+        if: startsWith(github.ref, 'refs/heads/feature/')
+        run: |
+          set -euo pipefail
+          APP=build/DerivedData/Build/Products/Debug-iphoneos/LocalAIPortal.app
+          test -x "$APP/LocalAIPortal"
+          mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          (cd ipa && /usr/bin/zip -qry -X "$GITHUB_WORKSPACE/LocalAIPortal.ipa" Payload)
+          unzip -tq LocalAIPortal.ipa
+          shasum -a 256 LocalAIPortal.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/heads/feature/')
+        with:
+          name: LocalAIPortal-device-check
+          path: LocalAIPortal.ipa
+          retention-days: 14
 
       - name: Summarise errors
         if: failure()

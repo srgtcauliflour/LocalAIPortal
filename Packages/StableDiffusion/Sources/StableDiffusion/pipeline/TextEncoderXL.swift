@@ -55,18 +55,11 @@ public struct TextEncoderXL: TextEncoderXLModel {
         let inputLength = inputShape.last!
 
         // Tokenize, padding to the expected length
-        var (tokens, ids) = tokenizer.tokenize(input: text, minCount: inputLength)
+        let ids = tokenizer.tokenize(input: text, minCount: inputLength).tokenIDs
 
-        // Truncate if necessary
-        if ids.count > inputLength {
-            tokens = tokens.dropLast(tokens.count - inputLength)
-            ids = ids.dropLast(ids.count - inputLength)
-            let truncated = tokenizer.decode(tokens: tokens)
-            print("Needed to truncate input '\(text)' to '\(truncated)'")
-        }
-
+        // Never print private prompts, even when the model truncates them.
         // Use the model to generate the embedding
-        return try encode(ids: ids)
+        return try encode(ids: Array(ids.prefix(inputLength)))
     }
 
     func encode(ids: [Int]) throws -> TextEncoderXLOutput {

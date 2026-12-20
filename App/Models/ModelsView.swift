@@ -3,7 +3,9 @@ import SwiftUI
 struct ModelsView: View {
     @EnvironmentObject private var store: ModelStore
 
-    @State private var kind: ModelKind = .chat
+    @EnvironmentObject private var imageEngine: ImageEngine
+    @EnvironmentObject private var chatEngine: ChatEngine
+    @State private var kind: ModelKind = .image
     @State private var query = ""
     @State private var results: [HFModel] = []
     @State private var searching = false
@@ -47,14 +49,24 @@ struct ModelsView: View {
                     ForEach(installed) { model in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.displayName)
+                            if kind == .image {
+                                Text(model.supportsEditing ? "Create and edit" : "Text to image only")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Text("\(model.repo) · \(Storage.format(model.bytes))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        .deleteDisabled(imageEngine.isBusy || chatEngine.isBusy)
                     }
                     .onDelete { offsets in
+                        guard !imageEngine.isBusy, !chatEngine.isBusy else { return }
                         let targets = offsets.map { installed[$0] }
-                        for model in targets { store.delete(model) }
+                        for model in targets {
+                            if imageEngine.loadedModelID == model.id { imageEngine.unload() }
+                            if chatEngine.loadedModelID == model.id { chatEngine.unload() }
+                            store.delete(model)
+                        }
                     }
                 }
 
@@ -67,6 +79,8 @@ struct ModelsView: View {
                             .submitLabel(.search)
                             .onSubmit { search() }
                     }
+                    Button("Search Hugging Face") { search() }
+                        .disabled(searching)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
                             ForEach(suggestions, id: \.self) { word in
@@ -115,15 +129,13 @@ struct ModelsView: View {
             .onChange(of: kind) { _, _ in
                 results = []
                 query = ""
-                search()
-            }
-            .task {
-                if results.isEmpty { search() }
+                searchError = nil
             }
         }
     }
 
     private func search() {
+        guard !searching else { return }
         let text = query
         let wanted = kind
         searching = true
@@ -210,6 +222,9 @@ struct RepoView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                    if kind == .image {
+                        Text(plan.editingSupport).font(.caption)
+                    }
                     if store.isInstalled(plan) {
                         Label("Downloaded", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)

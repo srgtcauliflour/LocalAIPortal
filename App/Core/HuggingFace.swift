@@ -157,6 +157,15 @@ struct InstallPlan: Identifiable, Hashable {
     var id: String { repo + "#" + variant }
     var bytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
 
+    var editingSupport: String {
+        switch packaging {
+        case .zip: return "Editing support checked after unpacking"
+        case .files(let prefix):
+            return files.contains { $0.path.hasPrefix(prefix + "VAEEncoder.mlmodelc/") }
+                ? "Create and edit" : "Text to image only"
+        }
+    }
+
     /// Split-einsum conversions run on the Neural Engine and are the ones
     /// built for iPhone. "Original" conversions target Mac GPUs.
     var isPhoneFriendly: Bool {
@@ -209,11 +218,19 @@ enum InstallPlanner {
             for marker in ["Unet.mlmodelc/", "UnetChunk1.mlmodelc/"] {
                 guard let range = file.path.range(of: marker) else { continue }
                 let base = String(file.path[..<range.lowerBound])
+                guard base.isEmpty || base.hasSuffix("/") else { continue }
                 if !bases.contains(base) { bases.append(base) }
             }
         }
         for base in bases {
-            let members = files.filter { $0.path.hasPrefix(base) }
+            // Avoid fetching unrelated checkpoints, previews or nested variants
+            // when a repo also exposes compiled resources at its root.
+            let members = files.filter { file in
+                guard file.path.hasPrefix(base) else { return false }
+                let relative = file.path.dropFirst(base.count)
+                return relative == "vocab.json" || relative == "merges.txt"
+                    || relative.split(separator: "/").first?.hasSuffix(".mlmodelc") == true
+            }
             let label = base.isEmpty ? "compiled" : String(base.dropLast())
             plans.append(
                 InstallPlan(

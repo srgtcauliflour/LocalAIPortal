@@ -1,0 +1,19 @@
+name: Studio image checks
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths:
+      - "Tests/**"
+      - "App/Create/EditInput.swift"
+      - "App/Core/HuggingFace.swift"
+      - ".github/workflows/studio-tests.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Tests/run-studio-checks.sh

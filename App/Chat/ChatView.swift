@@ -79,7 +79,7 @@ struct ChatView: View {
             Image(systemName: "cpu")
         }
         .accessibilityLabel("Choose chat model")
-        .disabled(models.isEmpty || engine.isGenerating)
+        .disabled(models.isEmpty || engine.isBusy || imageEngine.isBusy)
     }
 
     private var messages: some View {
@@ -139,7 +139,9 @@ struct ChatView: View {
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                 .focused($inputFocused)
 
-            if engine.isGenerating {
+            if imageEngine.isBusy {
+                Text("Studio busy").font(.caption)
+            } else if engine.isGenerating {
                 Button {
                     engine.stop()
                 } label: {
@@ -153,7 +155,7 @@ struct ChatView: View {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
                 }
                 .accessibilityLabel("Send")
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(engine.isBusy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(.horizontal)
@@ -161,6 +163,7 @@ struct ChatView: View {
     }
 
     private func load(_ model: InstalledModel) async {
+        guard !imageEngine.isBusy, !engine.isBusy else { return }
         // Only one large model fits comfortably in memory at a time.
         imageEngine.unload()
         await engine.load(model)
@@ -171,9 +174,10 @@ struct ChatView: View {
         guard !text.isEmpty, let model = selected, let conversation = chats.currentID else {
             return
         }
-        draft = ""
-        chats.append(ChatMessage(role: .user, text: text), to: conversation)
         Task {
+            guard !imageEngine.isBusy, !engine.isBusy else { return }
+            draft = ""
+            chats.append(ChatMessage(role: .user, text: text), to: conversation)
             if engine.loadedModelID != model.id { await load(model) }
             engine.reply(in: conversation, store: chats, settings: settings)
         }
