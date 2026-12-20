@@ -1,0 +1,41 @@
+name: Verify starter model
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/starter-model]
+    paths: [.github/workflows/starter-smoke.yml, Tests/StarterSmoke.swift]
+permissions:
+  contents: read
+jobs:
+  inference:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify pinned Core ML archive
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL --max-time 600 -o starter.zip $
+            'https://huggingface.co/coreml-community/cormel-DreamShaper-v8_cn/resolve/f8b91839c9da0a88486e18cc6cb146bd4dd9126c/split_einsum/DreamShaper-v8_split-einsum_cn.zip'
+          stat -f '%z bytes downloaded' starter.zip
+          echo '9fd52728c0e58dcc9ddaf2eb775411ddf450a99399784d3387a39413a5c0d18e  starter.zip' | shasum -a 256 -c -
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("starter.zip") as z:
+              print("Expanded bytes", sum(i.file_size for i in z.infolist()))
+              for i in z.infolist():
+                  if i.filename.endswith(('.mlmodelc/', 'vocab.json', 'merges.txt')):
+                      print(i.filename)
+              z.extractall("starter")
+          PY
+          du -sh starter/*/* | head -40
+          root=$(find "$RUNNER_TEMP/starter" -name Unet.mlmodelc -type d -not -path '*__MACOSX*' -print -quit)
+          test -n "$root"
+          echo "STARTER_MODEL=$(dirname "$root")" >> "$GITHUB_ENV"
+      - name: Exercise offline generation and image-to-image on the Mac CPU
+        run: |
+          cp Tests/StarterSmoke.swift Packages/StableDiffusion/Tests/StableDiffusionTests/
+          swift test --package-path Packages/StableDiffusion --filter StarterSmoke
